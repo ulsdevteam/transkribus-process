@@ -24,6 +24,10 @@ There are also `upload` and `check` commands that just send images to Transkribu
 
 `htrid`s for publically available models can be found here: https://readcoop.eu/transkribus/public-models/
 
+## Transkribus API version
+
+Uses the Transkribus API v2 `/processes` endpoints. The base URL is set by `TRANSKRIBUS_API_URL` (default `https://api.transkribus.org/v2/processes`). Note that v2 keeps results for only 24 hours after a job finishes, so run `check` within a day of `upload`; pages whose results have expired are marked no longer in progress.
+
 ## alto_to_hocr.sef.json
 
 This is a compiled xslt produced by running xslt3 on https://github.com/filak/hOCR-to-ALTO/blob/master/alto__hocr.xsl

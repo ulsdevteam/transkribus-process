@@ -14,26 +14,31 @@ class TranskribusClient
     private AuthResponse AuthResponse { get; set; }
     private DateTimeOffset AuthResponseRetrieved { get; set; }
 
-    private const string ApiUri = "https://transkribus.eu/processing/v1/processes";
-    private const string AuthUri = "https://account.readcoop.eu/auth/realms/readcoop/protocol/openid-connect/token";
+    public const string DefaultApiUri = "https://api.transkribus.org/v2/processes";
+    public const string DefaultAuthUri = "https://account.readcoop.eu/auth/realms/readcoop/protocol/openid-connect/token";
+    private const string ClientId = "processing-api-client";
 
-    public TranskribusClient(string username, string password)
+    private string AuthUri { get; }
+
+    public TranskribusClient(string username, string password, string apiUri = null, string authUri = null)
     {
         Username = username;
         Password = password;
-        Client = new FlurlClient(ApiUri).BeforeCall(call => Authorize(call.Request));           
+        AuthUri = string.IsNullOrWhiteSpace(authUri) ? DefaultAuthUri : authUri;
+        var baseUri = string.IsNullOrWhiteSpace(apiUri) ? DefaultApiUri : apiUri.TrimEnd('/');
+        Client = new FlurlClient(baseUri).BeforeCall(call => Authorize(call.Request));
     }
 
     private async Task Authorize(IFlurlRequest request)
     {
-        if (AuthResponse is null || AuthResponseRetrieved.AddSeconds(AuthResponse.RefreshExpiresIn) < DateTimeOffset.Now.AddMinutes(-5))
+        if (AuthResponse is null || AuthResponseRetrieved.AddSeconds(AuthResponse.RefreshExpiresIn) < DateTimeOffset.Now.AddMinutes(5))
         {
             AuthResponse = await AuthUri.PostUrlEncodedAsync(new
             {
                 username = Username,
                 password = Password,
                 grant_type = "password",
-                client_id = "processing-api-client"
+                client_id = ClientId
             }).ReceiveJson<AuthResponse>();
             AuthResponseRetrieved = DateTimeOffset.Now;
         }
@@ -43,7 +48,7 @@ class TranskribusClient
             {
                 refresh_token = AuthResponse.RefreshToken,
                 grant_type = "refresh_token",
-                client_id = "processing-api-client"
+                client_id = ClientId
             }).ReceiveJson<AuthResponse>();
             AuthResponseRetrieved = DateTimeOffset.Now;
         }
@@ -63,39 +68,39 @@ class TranskribusClient
     {
         return await Throttle.RunThrottled(async () =>
         {
-            var request = Client.Request();
-            var response = await request.PostJsonAsync(new
+            var textRecognition = new Dictionary<string, object> { ["htrId"] = options.HtrId };
+            var lineDetection = new Dictionary<string, object>();
+            if (options.LineDetectionModelId.HasValue) lineDetection["modelId"] = options.LineDetectionModelId.Value;
+            if (options.MinimalBaselineLength.HasValue) lineDetection["minimalBaselineLength"] = options.MinimalBaselineLength.Value;
+            if (options.BaselineAccuracyThreshold.HasValue) lineDetection["baselineAccuracyThreshold"] = options.BaselineAccuracyThreshold.Value;
+            if (options.MaxDistForMerging.HasValue) lineDetection["maxDistForMerging"] = options.MaxDistForMerging.Value;
+            if (options.NumTextRegions.HasValue) lineDetection["numTextRegions"] = options.NumTextRegions.Value;
+
+            // v2: config.lineDetection is optional, so leave it out entirely unless something is set (don't send nulls).
+            var config = new Dictionary<string, object> { ["textRecognition"] = textRecognition };
+            if (lineDetection.Count > 0) config["lineDetection"] = lineDetection;
+
+            // Do not retry this call: a retried submit can create and charge a second job.
+            var response = await Client.Request().PostJsonAsync(new
             {
-                config = new
-                {
-                    textRecognition = new
-                    {
-                        htrId = options.HtrId
-                    },
-                    lineDetection = new 
-                    {
-                        modelId = options.LineDetectionModelId,
-                        minimalBaselineLength = options.MinimalBaselineLength,
-                        baselineAccuracyThreshold = options.BaselineAccuracyThreshold,
-                        maxDistForMerging = options.MaxDistForMerging,
-                        numTextRegions = options.NumTextRegions
-                    }
-                },
-                image = new
-                {
-                    base64 = imageBase64
-                }
+                config,
+                image = new { base64 = imageBase64 }
             }).ReceiveJson();
             return (int)response.processId;
         });
     }
+
+    /// <summary>
+    /// v2 statuses: CREATED, WAITING, RUNNING, FINISHED, FAILED, CANCELLED. The last three are terminal.
+    /// </summary>
+    public static bool IsTerminal(string status) => status is "FINISHED" or "FAILED" or "CANCELLED";
 
     public async Task<string> GetProcessStatus(int processId)
     {
         return await Throttle.RunThrottled(async () =>
         {
             var response = await Client.Request(processId).GetJsonAsync();
-            return response.status;
+            return (string)response.status;
         });
     }
 

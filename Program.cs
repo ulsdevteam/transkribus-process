@@ -15,7 +15,12 @@ var config = new ConfigurationBuilder()
     .Build();
 var database = new Database(config);
 await database.Database.EnsureCreatedAsync();
-var transkribusClient = new TranskribusClient(config["TRANSKRIBUS_USERNAME"], config["TRANSKRIBUS_PASSWORD"]);
+var transkribusClient = new TranskribusClient(
+    config["TRANSKRIBUS_USERNAME"],
+    config["TRANSKRIBUS_PASSWORD"],
+    config["TRANSKRIBUS_API_URL"],
+    config["TRANSKRIBUS_AUTH_URL"]
+);
 await Parser.Default.ParseArguments<ProcessOptions, UploadOptions, CheckOptions, OcrOptions, MsvcOptions>(args)
     .MapResult(
         (ProcessOptions options) => new Processor(config, database, transkribusClient).ProcessDocument(options),

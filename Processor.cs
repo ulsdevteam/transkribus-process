@@ -327,22 +327,30 @@ class Processor
         Directory.CreateDirectory(AltoDirectory);
         foreach (var page in Database.Pages.Where(p => p.InProgress))
         {
+            XDocument altoXml;
             try
             {
                 var status = await TranskribusClient.GetProcessStatus(page.ProcessId);
+                if (status is "FAILED" or "CANCELLED")
+                {
+                    Console.Error.WriteLine($"Transkribus process {page.ProcessId} for page {page.Pid} ended with status {status}.");
+                    page.InProgress = false;
+                    continue;
+                }
                 if (status != "FINISHED")
                 {
                     continue;
                 }
+                Console.WriteLine($"{page.Pid} is done processing, downloading...");
+                altoXml = await TranskribusClient.GetAltoXml(page.ProcessId);
             }
             catch (FlurlHttpException e) when (e.StatusCode == 404)
             {
-                Console.Error.WriteLine($"Transkribus process for page {page.Pid} has expired.");
+                // v2 retains results for 24 hours after completion; after that the process is gone.
+                Console.Error.WriteLine($"Transkribus process for page {page.Pid} has expired or is unavailable.");
                 page.InProgress = false;
                 continue;
             }
-            Console.WriteLine($"{page.Pid} is done processing, downloading...");
-            var altoXml = await TranskribusClient.GetAltoXml(page.ProcessId);
             var altoFile = Path.Join(AltoDirectory, page.Pid + "_ALTO.xml");
             altoXml.Save(File.OpenWrite(altoFile));
             page.Downloaded = DateTime.Now;
@@ -356,8 +364,19 @@ class Processor
     /// <param name="page">The Page object</param>
     async Task GetSinglePageTranskribusAltoXml(Page page)
     {
-        while (await TranskribusClient.GetProcessStatus(page.ProcessId) != "FINISHED")
+        while (true)
         {
+            var status = await TranskribusClient.GetProcessStatus(page.ProcessId);
+            if (status == "FINISHED")
+            {
+                break;
+            }
+            if (status is "FAILED" or "CANCELLED")
+            {
+                page.InProgress = false;
+                await Database.SaveChangesAsync();
+                throw new Exception($"Transkribus process {page.ProcessId} ended with status {status}.");
+            }
             await Task.Delay(TimeSpan.FromSeconds(5));
         }
         var altoXml = await TranskribusClient.GetAltoXml(page.ProcessId);
